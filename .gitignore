@@ -1,0 +1,6 @@
+  
+install/
+models/
+openvino.genai/
+openvino/
+openvino_extensions/
