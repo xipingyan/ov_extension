@@ -7,7 +7,18 @@
 > **代码基线**：迁移源是 openvino.mx `38c6f19e11`（#344、#352、#359）；开发分支是 `openvino:xp/poc_ov_extension`（upstream master `187b96b939`，OV 2027.0.0）。
 > **读者**：实施者与执行 agent。§1、§2 是不可偏离的约束；§3–§12 是架构；§15 是逐阶段计划与门禁。
 > **标记约定**：🟡 = 采纳了 P1、但与 V4 不同，或者需要你留意的地方；🔴 = 在你的决定之上，我做了修正或补充、需要你确认的地方。
-> **修订**：v5.1（2026-12-01）根据 PR #30 第 1 轮 review 更新，变更汇总见文首「v5.1 修订记录」；正文中受影响的地方标注「v5.1」。
+> **修订**：v5.1（2026-12-01）根据 PR #30 第 1 轮 review 更新，变更汇总见文首「v5.1 修订记录」；v5.2（2026-12-02）补充 POST 阶段 pass 示例与若干已确认的行为，见「v5.2 修订记录」；正文中受影响的地方标注「v5.1」「v5.2」。
+
+## v5.2 修订记录（2026-12-02）
+
+| # | 变更 | 影响章节 | 说明 |
+|---|---|---|---|
+| W1 | `ExtScaleAdd` 增加 `relu`（bool，默认 false）属性；新增 GPU pass `ov_ext.FuseScaleAddRelu`（`POST_GPU_TRANSFORMATIONS`），把 `Relu(ExtScaleAdd)`（`ExtScaleAdd` 只有一个消费者）融合为 `ExtScaleAdd(relu=true)` | §7.2、§8.4、§10、§14 UT-4、§15 P6 | 证明 extension 提供的 GPU transformation 的完整路径：PRE（`FuseScaleAdd`：`Mul+Add`→`ExtScaleAdd`）→ POST（`FuseScaleAddRelu`）。`ExtScaleAdd` 是 extension 自己的 `ve1` 算子，新增的属性有默认值、不改变原有语义，因此不新开 `ve<N>`；不含 `relu` 的旧 IR 读作 false，旧 compiled model 的 attrs 缺 `relu` 时 provider 按 false 处理 |
+| W2 | 已知限制：**只提供 kernel、不引入 extension op，无法替换已有 public op 的实现** | §3.3、§8.3 | GPU 的 `ProgramBuilder` 先查内置 factory（沿 parent 链），没命中才查 provider，所以给 public op 注册 provider 永远不会被调用。可行做法是用 plugin 侧 pass 把 public op（子图）改写成 `ve<N>` 的 extension op（`FuseScaleAdd` 即是此做法） |
+| W3 | 确认：core transformation 不需要为 extension 做任何改动 | §10、§12 | 相对 merge-base，`src/common/transformations` 零改动，`src/core` 只有握手/ABI 相关改动；extension op 在 core pass 中是不透明节点（`has_evaluate()=false`，不参与常量折叠） |
+| W4 | 确认：extension op 与 OV 内置 op 混用时 reorder 由 OV 侧自动插入 | §8.3 | `ExternalOpImpl::query_formats` 固定为默认格式（bfyx）；实测 `Conv(byxf) → ExtScaleAdd → Conv` 的 runtime 图中两侧各有一个 `Reorder`。`external_op` 不接受 fused primitives（`validate_impl` 拒绝 `has_fused_primitives()`），cldnn 层的 fusion 不会作用到 extension op 上，所以融合只能由 extension 自己的 plugin pass 完成 |
+| W5 | 确认：debug 能力无需改代码 | §8.3 | `OV_GPU_DUMP_TENSORS(_PATH)`（external_op 的 src/dst 均 dump）、`OV_GPU_DUMP_SOURCES_PATH`（`.cl`/`.cm`）、`OV_GPU_DUMP_GRAPHS_PATH`（类型为 `external_op`）、`OV_GPU_DUMP_MEMORY_POOL=1/2` + `OV_GPU_DUMP_MEMORY_POOL_PATH`（路径需以 `/` 结尾）均可用于 extension op |
+| W6 | 确认：extension op 的输出与 `internal_buffers` 走通用的 memory pool，extension 不需要自行管理；注意事项 | §8.3 | ① 输出内存可能复用，kernel 必须写满全部输出；② `internal_buffers()` 只依赖 shape 与属性；③ 不得写输入；④ 跨 infer 的状态不要放在 pool 里。当前**没有** provider 使用 `internal_buffers` 的测试，列入后续（§17） |
 
 ---
 
@@ -383,7 +394,8 @@ public:
 class ExtScaleAdd : public ov::op::Op {                      // M1 演示算子：y = x * alpha + beta
 public:
     OPENVINO_OP("ExtScaleAdd", "ve1");
-    // 输入为 f16/f32 的任意 PartialShape；属性 alpha、beta（float）
+    // 输入为 f16/f32 的任意 PartialShape；属性 alpha、beta（float），relu（bool，默认 false，v5.2）
+    // y = x * alpha + beta；relu 为 true 时再做 max(y, 0)
 };
 }
 ```
@@ -530,7 +542,7 @@ public:
 | `GpuExtensionRegistry` | 实现 `IGpuKernelRegistry` 和 `IGpuPassRegistry`；provider 按 `DiscreteTypeInfo` 做键（按值比较）；pass 按阶段组织；绑定后 `freeze()`；持有 `Extension::Ptr` | P1 |
 | `Plugin::get_extension_registry()` | 比较 `get_extensions_epoch()`，有变化时重新绑定并原子替换快照；没有 Core 时返回 `nullptr`（兼容单测） | P1 |
 | 透传 | `compile_model`（两个重载）、`query_model`、`get_max_batch_size`、`get_optimal_batch_size`、`TransformationsPipeline`、`ProgramBuilder`、`Graph`、`CompiledModel`，以及 `If`/`Loop` 子图 | P1 |
-| ProgramBuilder 回退 | 内置 factory 优先（沿 parent 链查找）；没有命中时用完整 type_info 查找 provider → 创建 `external_op` | V4 |
+| ProgramBuilder 回退 | 内置 factory 优先（沿 parent 链查找）；没有命中时用完整 type_info 查找 provider → 创建 `external_op`。**v5.2 已知限制**：因此无法通过注册 provider 来替换 public op 的实现；需要时用 plugin 侧 pass 把它改写成 `ve<N>` 的 extension op（W2） | V4 |
 | `external_op` primitive | 字段：provider_id、attrs（AnyMap）、输入数量、host_read_inputs（v5.1 删除 mutated_inputs）；总是使用 new shape infer；`calc_output_layouts` 调用 `infer_outputs`；`get_shape_infer_dependencies` 返回 `host_read_inputs` | V4 |
 | `ExternalImpl` | 继承 ocl_v2 的 `PrimitiveImplOCL` / `PrimitiveImplCM`；`ExternalStageGenerator` 由 `StageSpec` 生成 KernelData（`batch_compilation=false`，插件定义 `KERNEL_NAME`）；当 `dispatch_depends_on_values` 为 true 时，**每次 execute 都刷新** dispatch 和 scalar（修复 fork 中值变而 dispatch 不变的问题） | V4 |
 | mutated inputs | v5.1：**不在 SPI v1 中**。P8 随 BSA 以新接口修订的形式加入，届时需要：断言来源是 `Parameter`；这条边上禁止插入 reorder/convert；保证依赖正确；不复用这块内存 | V4 → v5.1 推迟 |
@@ -577,6 +589,8 @@ __kernel void KERNEL_NAME(const __global T* restrict x, __global T* restrict y, 
     if (i < n) y[i] = (T)((float)x[i] * (ALPHA) + (BETA));
 }
 ```
+
+> v5.2：实际实现增加 JIT 宏 `RELU`（provider 始终设置为 0 或 1；`#if RELU` 时对结果执行 `fmax(v, 0.0f)`）。`attrs` 中没有 `relu` 键（旧 compiled model）时按 false 处理。
 
 ### 8.5 FlashVSR provider 的映射
 
@@ -668,6 +682,8 @@ src/extension/
 
 - 生效的 pass extension 的哈希计入 cache 校验。
 - M1 提供演示 pass `FuseScaleAddPass`：在 `PRE_GPU_TRANSFORMATIONS` 阶段，把带 rt_info 标记的 `Mul+Add` 改写为 `ExtScaleAdd`。
+- v5.2：新增 `FuseScaleAddReluPass`（`ov_ext.FuseScaleAddRelu`，`POST_GPU_TRANSFORMATIONS`）：`Relu(ExtScaleAdd)` 且 `ExtScaleAdd` 只有一个消费者、`relu==false` 时，改写为 `ExtScaleAdd(relu=true)`，保留 `Relu` 的 friendly name。它运行在 core GPU transformation 之后，因此也会融合由 PRE 阶段 `FuseScaleAdd` 产生的 `ExtScaleAdd`。这是对「extension 提供 GPU transformation，且 PRE/POST 两个阶段都可用」的端到端证明。
+- v5.2：`external_op` 不接受 cldnn 层的 fused primitives，所以「把后续算子融合进 extension op」只能靠 extension 自己的 plugin pass 完成。
 - 如果 B3 的 A/B 结论是需要，就用这套机制实现 RMS 保持 FP32 的 GPU 专用 pass。
 
 ---
@@ -750,6 +766,7 @@ python3 src/extension/tools/flashvsr_io_compare.py --ref <dump>/dit/1/outputs --
 | L1.5 | provider 纯逻辑：stage 选择、dispatch、buffer 尺寸 | 否 | V4 |
 | UT-3 | GPU 端到端：ExtScaleAdd 的 FP32（显式精度）、FP16、动态 shape、`get_available_devices` 之后再 `add_extension`、query GPU 命中且 CPU fail-fast、`CompiledModelOutlivesCore` | 是 | P1 |
 | UT-4 | pass 隔离：GPU 上发生融合，CPU 不受影响；`register_pass_config` 禁用生效；禁用不存在的 pass 时打印 WARN | 是 | P1 + v5 |
+| UT-4b | v5.2：`FuseScaleAddRelu`（POST 阶段）。CPU 逻辑测试（`FuseScaleAddReluPass.*`）：能融合并保留名字、`ExtScaleAdd` 有多个消费者时不融合、已是 `relu=true` 时不重复融合。GPU 端到端（`ExtScaleAddGpu.PostPassFusesRelu`、`PreAndPostPassesChain`、`ReluNotFusedWhenScaleAddIsShared`、`FusedReluDynamicShape`、`FusedReluFp16`、`FusedReluModelCacheRoundTrip`）：runtime 图只有 1 个 `external_op`、没有 `Activation`，结果与 CPU 参考一致，cache 往返保留 `relu`。public op（`RuntimeExtensionPublicOp.ReluAttributeRoundTrip`、`MissingReluAttributeDefaultsToFalse`）：IR 往返，缺省值为 false | 部分需要 | v5.2 |
 | UT-5 | 符号卫生（只导出 1 个符号、NEEDED 白名单）；独立构建 | 否 | P1 |
 | L2/L3 | BSA/DBM 单 op 与 reference 对比；RemoteTensor 写回；只改值；越界 slot；mini-dit | 是 | V4 |
 | L4 / AC | §13 | 是 | V4 |
@@ -771,7 +788,7 @@ python3 src/extension/tools/flashvsr_io_compare.py --ref <dump>/dit/1/outputs --
 | **P3** inference：发现与 ICore | O4、O5、O6；UT-AUTO | `ov_inference_unit_tests` 全部通过（不破坏任何 `ICore` mock） |
 | **P4** extension 骨架 | O9；按 §9.2 搭建目录、双模式 CMake、`embed_kernels`、`version_script`、`AGENTS.md`、检查脚本、skill 草稿（§16.2） | ON/OFF 构建都通过；R1、R2 检查通过；独立构建通过；`nm` 只看到 1 个导出符号 |
 | **P5** GPU 基础设施 | O7、O8（registry、external_op、ExternalImpl、序列化、pass 注入与调整） | 插件内用玩具 provider 测试：动态 shape、scalar、host 读值、只改值、多 stage（含按值跳过 stage）、cache 往返、provider 缺失时报错；原有 GPU 测试无回归（v5.1：mutated input 移到 P8） |
-| **P6** M1：ExtScaleAdd | `ve1::ExtScaleAdd` + 单 stage OCL provider + `FuseScaleAddPass`；UT-PUB、UT-LIFE、UT-3、UT-4、UT-5 | **覆盖 P1 方案的全部演示目标**；以上测试全部通过（GPU 部分在 GPU runner 上运行） |
+| **P6** M1：ExtScaleAdd | `ve1::ExtScaleAdd`（v5.2：含 `relu` 属性）+ 单 stage OCL provider + `FuseScaleAddPass`（PRE）+ `FuseScaleAddReluPass`（POST，v5.2）；UT-PUB、UT-LIFE、UT-3、UT-4、UT-5 | **覆盖 P1 方案的全部演示目标**；以上测试全部通过（GPU 部分在 GPU runner 上运行） |
 | **P7** FlashVSR core | A1–A4、A9；L1（包含 `"extension"` 别名） | 用模拟 release 加自动发现能读取真实的 dit.xml；CPU 明确报不支持 |
 | **P8** FlashVSR GPU | A5–A8；L1.5、L2、L3；v5.1：GPU SPI 就地写入的接口修订（BSA `write_to_cache`，含图保护），以及多 stage 按值跳过 stage 的回归测试（DBM） | 在 GPU runner 上通过且 skip==0 |
 | **P9** 验收 | O10；§13 的 AC1–AC7；L4；B3/B4 的 A/B | 全部 AC 满足，结果贴在 PR 中 |
@@ -827,6 +844,7 @@ python3 src/extension/tools/flashvsr_io_compare.py --ref <dump>/dit/1/outputs --
 - 把与设备无关的数据描述上提为公共头。
 - GenAI 接入：通过 dev API `ov::create_op` 构图（O12 已完成）；按需提供 header-only 的强类型 helper 或生成的 schema 头文件。
 - 多 stage provider 的专门回归测试（按值跳过 stage，对应 review 4747786920），随 DraftBlockMask（P8）一起加入。
+- v5.2：带 `internal_buffers` 的玩具 provider 测试（静态与动态 shape，配合 memory pool dump 验证）；断言 extension op 前后确有 `Reorder` 的混用测试（W4、W6）。
 - 在所有设备上覆盖 dense 不变式 ①②（cldnn 层的玩具 provider 测试），对应 review 4747786916 的后续工作。
 - FlashVSR IR 用 `ve1` 重新导出后，删除 `"extension"` 别名。
 - 成熟的算子毕业到 upstream。

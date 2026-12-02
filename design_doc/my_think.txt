@@ -1,0 +1,20 @@
+0：extension so，动态加载，有so，即可work，没有直接报错 [Done]
+1: 通过dev api，对外暴露extension op              [Done, benchmark test pass.]
+2: 没有extension对外op，只有extension kernel的实现，针对已有public op，这条路好像不通，因为相互引用的问题。  [Done, 已知限制]
+3：core transformation，extension，可以不用涉及   [Done, 已经确认代码中的实现。]
+4：gpu transformation， extension，需要有重载。   [需要添加： FuseScaleAddRelu pass]
+5：在framework上，gpu plugin，需要支持ocl v2， cm？ [当前只有OCL V2]
+6：在framework上，对于extension的op，和ov op同时使用时，需要有能力自动添加reorder吗？是ov侧。 [已经确认，可以自动实现]
+7：benchmark测试。构造一个带有extension op的ir。  [Done， local test]
+8：extension op, 需要支持debug feature？ kernel dump，input/output dump, memory pool ...  [已经确认，可以自动实现]
+9：对于extension中的op，是不是不用管memory pool，只要设置好op的属性，memory pool，自动能管理好op需要的内存，有什么特殊的case吗？[Done, ai说需要添加测试，就先不添加了。]
+
+
+
+
+1: 没有extension对外op，只有extension kernel的实现，针对已有public op，这条路好像不通，因为相互引用的问题。  [已知限制吗？]
+2：core transformation，extension，可以不用涉及   [需要帮我确认代码中的实现 ]
+3：gpu transformation， extension，需要有重载。   [Done, 需要理解一下如何验证，有没有对应的测试，例如针对当前extension中的scale_add算子，后面再添加激活relu时，也可以fuse，是否需要在extension中添加一个这样的extension实现，证明gpu中transformation的extension的实路径。]
+4：在framework上，对于extension的op，和ov op同时使用时，需要有能力自动添加reorder吗？是ov侧。 [需要确认，或者有这样的测试吗？]
+5：extension op, 需要支持debug feature？ kernel dump，input/output dump, memory pool ...  [只测试，如果需要升级代码，可以先不用做。]
+6：对于extension中的op，是不是不用管memory pool，只要设置好op的属性，memory pool，自动能管理好op需要的内存，有什么特殊的case吗？[我的理解是的，你帮我需要确认一下]
