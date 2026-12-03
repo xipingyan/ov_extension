@@ -7,7 +7,42 @@
 > **代码基线**：迁移源是 openvino.mx `38c6f19e11`（#344、#352、#359）；开发分支是 `openvino:xp/poc_ov_extension`（upstream master `187b96b939`，OV 2027.0.0）。
 > **读者**：实施者与执行 agent。§1、§2 是不可偏离的约束；§3–§12 是架构；§15 是逐阶段计划与门禁。
 > **标记约定**：🟡 = 采纳了 P1、但与 V4 不同，或者需要你留意的地方；🔴 = 在你的决定之上，我做了修正或补充、需要你确认的地方。
-> **修订**：v5.1（2026-12-01）根据 PR #30 第 1 轮 review 更新，变更汇总见文首「v5.1 修订记录」；v5.2（2026-12-02）补充 POST 阶段 pass 示例与若干已确认的行为，见「v5.2 修订记录」；正文中受影响的地方标注「v5.1」「v5.2」。
+> **修订**：v5.1（2026-12-01）根据 PR #30 第 1 轮 review 更新，变更汇总见文首「v5.1 修订记录」；v5.2（2026-12-02）补充 POST 阶段 pass 示例与若干已确认的行为，见「v5.2 修订记录」；v5.3（2026-12-03）根据 PR #30 第 3 轮 review 的讨论，把 extension 的 GPU pass 改为按次 compile 显式开启，见「v5.3 修订记录」；正文中受影响的地方标注「v5.1」「v5.2」「v5.3」。
+
+## v5.4 修订记录（对照 v5.3 设计的 gap 分析，2026-12-03）
+
+| # | 变更 | 影响章节 | 说明 |
+|---|---|---|---|
+| Y1 | 发现的失败处理：环境变量目录 fail-fast，默认目录 warning 并跳过（已确认，此前实现已是如此，设计文档补记） | D10、§6.1、§6.2 | 用户明确指定目录时才报错；没有指定时不因损坏的库让所有应用无法启动 |
+| Y2 | 属主检查：目录或库文件的属主既不是 root 也不是当前用户 → 拒绝加载（此前只有 warning） | §6.3 第 1 条 | 与「其他用户可写」同样处理 |
+| Y3 | R2 改写：OFF 构建不再要求二进制逐位一致，改为「对不使用 extension 的模型行为一致」。AGENTS.md 已同步 | R2、§9.1 | OV 侧基础设施（握手、发现、`external_op` 等）始终编译 |
+| Y4 | GPU registry 绑定失败不再抛异常：记录错误并跳过该 extension；只有开启 `ENABLE_RUNTIME_EXTENSION` 的编译、遇到未知 op 或导入 `external_op` 时才报告这些错误。新增单测 `extension_registry.binding_failure_is_recorded_and_not_thrown` | §8.3、X8 | 此前，重复加载同一个库或缺少 binder 接口，会让该 Core 的所有 GPU 编译失败，违反「未开启属性的编译不受 extension 影响」 |
+| Y5 | `docs/upstream_ledger.md` 补登 B1（If/Loop 嵌套 program 的 config 传递）、B2（`apply_needed_padding` 的多输出端口）及 O8–O11 | §12、D17 | 它们是 OV 已有行为的修复或通用基础设施，不应只存在于 extension 的 PR 里 |
+| — | **待决定**：`register_pass_config`（§10、D14、§19 #4）仍未实现；§19 #4 的「保留」与现状冲突。要么实现，要么在 §19 中明确放弃并删除 §8.2、§10 里的接口 | §8.2、§10、§19 | 需要用户确认 |
+| — | **未做（测试缺口，与 FlashVSR PR 一起处理）**：R6 的 type_prop / reference 测试与 `common/`、`reference/` 目录；UT-5 符号卫生；`"extension"` 别名测试；CM kernel 与 `internal_buffers` 测试；加载时的 INFO 日志（§6.3 第 4 条）；§9.2 目录树与实际结构（`gpu/binder` + `gpu/ve1`、扁平 `tests/`、`embed_kernels.py`）的回写 | §6.3、§9.2、§14 | — |
+
+---
+
+## v5.3 修订记录（PR #30 第 3 轮 review 的讨论，2026-12-03）
+
+背景：GenAI 要求所有模型共用**同一个 `ov::Core`**，而 so 默认加载（D10 不变）。原方案中 extension 的 GPU pass 对该 Core 编译的**每个** GPU 模型都生效，并且让所有 GPU 模型的 cache 随 extension 的变化而失效。review 对此提出异议（pass 注入点的影响面）。结论：保留 pass 机制，但把它从「加载即生效」改为「按次 compile 显式开启」。
+
+| # | 变更 | 影响章节 | 说明 |
+|---|---|---|---|
+| X8 | 新增布尔属性 `ov::internal::enable_runtime_extension`（`"ENABLE_RUNTIME_EXTENSION"`，默认 false，`openvino/runtime/internal_properties.hpp`）。**只有**设置它的 `compile_model` / `query_model` 才运行 extension 的 PRE/POST pass；extension 提供的 op 与 kernel 在 so 加载后一直可用，不需要它 | §10、§8.3、§12 O13、§14 UT-4c | 属性放在 `ov::internal`（与 `enable_lp_transformations` 同类），名字不带设备，CPU 将来实现 extension 时可复用同一个属性；GPU 侧用 `OV_CONFIG_RELEASE_OPTION` 声明（RELEASE_INTERNAL 选项不能通过 `compile_model` 设置）。语义只限于「运行 extension 提供的 transformation pass」，不控制加载，也不控制 op |
+| X9 | 属性加入 `Plugin::get_caching_properties()`，因此进入 Core 的 model cache key：同一模型开启和不开启分别缓存，互不命中 | §8.3 | Core 的 cache key 只包含这个列表里的属性（`create_compile_config`），不加入就会命中同一份 cache。已有的 `kv_cache_precision`、`activations_scale_factor` 是先例 |
+| X10 | **删除** plugin 级的 `GPU_RUNTIME_EXTENSIONS`（`compiled_model_runtime_properties`）。装载 extension 不再使任何模型的 cache 失效 | §8.3、§10 | 该值是 plugin 级、与编译配置无关，无法区分某次编译是否开启了 pass |
+| X11 | **删除** `FuseScaleAdd` 对 rt_info 标记 `ov_ext_enable_scale_add_fusion` 的依赖；pass 是否运行完全由 X8 的属性决定 | §10、§8.4 | 该标记没有 `user_data.` 前缀，序列化 IR 时被丢弃（`xml_serialize_util.cpp` 的 `append_custom_rt_info`），所以 IR 往返后 PRE pass 永远不触发；以前的正向测试都是内存构图再手写标记 |
+| X12 | 开启了属性但没有加载提供 pass 的 extension 时，用 `OPENVINO_WARN` 打印 warning，模型按原样编译，不报错 | §10 | GenAI 这类调用方可以无条件传这个属性；报错会让它在没有装 extension 的环境里不可用。使用 OV 标准的日志宏；未启用 `ENABLE_OPENVINO_DEBUG` 的构建里它是空操作 |
+| X13 | **不改 OV 已有的 GPU blob 格式**（方案 F，已确认）：不在 blob 里写 pass 标记，不升 `runtime_requirements_version`。同时删除因此变成死代码的 `GpuExtensionRegistry::content_hash()` 和 SPI 里的 `IGpuExtensionBinder_v1::content_hash()` | §8.2、§8.3、§12 O13 | 理由：升版本会让升级后第一次运行时所有旧 GPU blob 失效，改变 OV 自己的行为，违反「只做 extension、不改 OV 已有行为」的准则。已核实 provider 的 `content_hash()` = `sources_hash` + kernel hash，`sources_hash` 覆盖 pass 的源码，所以**含 extension op 的缓存模型**在 pass 源码变化时已被现有的 `external_op` 校验作废。**已知限制**：开启了属性但 pass 没有融合出任何 extension op 的模型，在 pass 升级后不会被重新优化（缓存的结果仍然正确，只是错失优化），需要时手动清 cache |
+| X14 | `external_op` 的 dense 不变式集中到一个 trait：`program_node::requires_dense_io()`（默认 false，`external_op` 的节点返回 true）。原来分散在 4 个 graph pass 里的 9 处 `is_type<external_op>()` 全部改为查询它 | §8.3 | 没有 `external_op` 的图行为不变。新增 `ov_gpu_unit_tests` 的 `external_op_dense_io.*`（进程内 mock provider，强制 OpenCL 卷积，不依赖环境变量）：padded producer、padding 不合并进输出、crop 不做 in-place；已做反向验证（trait 恒为 false 时 3 个用例全部失败） |
+| X15 | `src/extension/src/gpu/` 拆成框架层和 op 层：`binder/`（`gpu_runtime_kernel_extension.*`、`attribute_collector.hpp`）与 `ve<N>/`（`providers/`、`passes/`、`kernels/ocl/`、`registrations.hpp`）。binder 只调用各 `ve<N>` 的 `bind_ve<N>_kernels` / `bind_ve<N>_passes`，新增或删除 op 不再修改框架代码 | §9.2 | 与 `src/ops/ve<N>/` 对称 |
+| X16 | 删除未被使用的 CM / SPIR-V 构建脚手架：`OV_EXT_KERNEL_INCLUDE_DIRS`、`OV_EXT_KERNEL_HEADERS`、`embed_kernels.py` 的 `--include-dir` 与头文件内联。R8 改为「kernel 源码自包含，带引号的 `#include` 使构建失败」 | §2 R8、§3.2 A6/A7、§9.2 | 第一个 CM kernel（FlashVSR PR）落地时，连同目录、manifest 字段和构建支持一起加回 |
+| X17 | `tests/mocks/` 按用途拆分：`protocol/`（只违反或遵守握手协议的 `MOCK_KIND_*`）与 `complex/`（`pair_extension`）。删除 `OV_TEST_PAIR_PASS` 环境开关：pass 现在只在设置 `ENABLE_RUNTIME_EXTENSION` 时运行，所以 mock 可以始终注册它；`PairPassGpu` fixture 和重复的 cache 用例随之合并 | §14 | `If`/`Loop` 的 cache 用例仍留在 extension 测试里（搬到 GPU 插件测试需要在插件测试里注册进程内的多输入多输出 provider，待决定） |
+| — | **不变**：D10（so 默认加载与发现）、§6 全部、R1–R10 | §6 | review 建议删除默认目录发现，经讨论决定维持。解决 review 的目标（extension 不应改变所有 GPU 模型的编译结果）改由 X8–X10 完成 |
+| — | **维持 v5.1 的结论**：`register_pass_config` 仍未实现；`query_model` 与 compile 使用同一份配置，开启属性时两者一致 | §10 | — |
+
+---
 
 ## v5.2 修订记录（2026-12-02）
 
@@ -133,11 +168,11 @@
 | D7 | 握手 | P1 的 C ABI 握手（§5.1）：`ov_create_runtime_extensions` + manifest，7 步顺序校验，找不到新入口时回退到 `create_extensions` |
 | D8 | 版本 | 严格同版本（major.minor 由握手校验；patch 在 Linux 上由 SONAME 隐式约束）。二进制兼容窗口保留但默认为 0。N-1 支持 = 同源多靶 + release 分支 backport（§5.3） |
 | D9 | 工具链 | 握手校验工具链指纹（C++11 ABI、Debug CRT、标准库种类、64 位） |
-| D10 | 发现与加载 | Core 构造时自动发现（`OV_RUNTIME_EXTENSIONS_DIR` 或 `<ov lib>/openvino_extensions/`），也可以显式 `add_extension`；同一个 DSO 按句柄去重，重复加载是幂等的；加载失败立即报错；提供禁用开关 `OV_DISABLE_AUTO_RUNTIME_EXTENSIONS=1` |
+| D10 | 发现与加载 | Core 构造时自动发现（`OV_RUNTIME_EXTENSIONS_DIR` 或 `<ov lib>/openvino_extensions/`），也可以显式 `add_extension`；同一个 DSO 按句柄去重，重复加载是幂等的；v5.4：`OV_RUNTIME_EXTENSIONS_DIR` 中加载失败立即报错，默认目录中加载失败只打印 warning 并跳过；提供禁用开关 `OV_DISABLE_AUTO_RUNTIME_EXTENSIONS=1` |
 | D11 | 生命周期 | 新入口加载的 DSO 在进程内常驻（pin），永不卸载（0.1.3） |
 | D12 | 命名与版本 | 命名空间 `ov::op::extension::ve<N>`；IR 版本串 `"ve<N>"`；可以与 upstream 同名，但必须满足 §3.3 的隔离约束；BSA/DBM 为 `ve1`，并提供 `"extension"` 只读别名 |
 | D13 | GPU 接口 | `KernelProviderExtension` → `IGpuExtensionBinder_v1` → 注册 `IGpuKernelProvider`（V4 的回调式多 stage 接口）；插件侧新增通用 `external_op` |
-| D14 | Transformation | 只做 plugin 侧：`IGpuPassRegistry` 负责注入（PRE/POST 两个阶段）和调整（`PassConfig`）；**不修改** core 部分的 pass |
+| D14 | Transformation | 只做 plugin 侧：`IGpuPassRegistry` 负责注入（PRE/POST 两个阶段）和调整（`PassConfig`，v5.1 起未实现）；**不修改** core 部分的 pass。v5.3：这些 pass 只在 `compile_model` / `query_model` 设置了 `ov::internal::enable_runtime_extension` 时运行 |
 | D15 | CPU | PoC 不支持 CPU：op 的 `has_evaluate()=false`，CPU 明确报不支持；接口为 CPU 预留（§11） |
 | D16 | model cache | 在 PoC 范围内；验收必须断言 `LOADED_FROM_CACHE=YES` |
 | D17 | bug 修复 | 对 OV 现有代码的修复走 upstream（B 类），不进 extension |
@@ -151,13 +186,13 @@
 | 规则 | 内容 | 检查方式 |
 |---|---|---|
 | R1 | **OV 的 C++ 代码与二进制零引用 extension**。在 `src/extension/` 之外，只有 3 处允许出现 extension 字样：`cmake/features.cmake`（开关定义）、`src/CMakeLists.txt`（受开关控制的 `add_subdirectory(extension)`）、`.github/instructions/runtime-extension.instructions.md` 和 `.agents/skills/ov-runtime-extension*`（文档与 skill）。OV 的 `.cpp`/`.hpp` 中出现 `ov::op::extension`、`src/extension` 头文件或 extension 符号，一律违规 | `tools/check_purity.py --ov-tree` |
-| R2 | OFF 构建与 master 的二进制完全一致；ON 构建时，任何 OV 二进制都不 `NEEDED` extension；extension 的 `NEEDED` 满足 D5，导出符号只有 1 个 | `readelf -d`、`nm -D --defined-only` |
+| R2 | v5.4：`ENABLE_OV_RUNTIME_EXTENSION` 只控制 `src/extension` 是否构建；OV 侧的通用基础设施（握手、发现、GPU `external_op`、`ov::create_op`、`enable_runtime_extension`）始终编译，且对不使用 extension 的模型没有任何影响（OFF 构建与 master 的**行为**一致，二进制不再逐位一致）；ON 构建时，任何 OV 二进制都不 `NEEDED` extension；extension 的 `NEEDED` 满足 D5，导出符号只有 1 个 | `readelf -d`、`nm -D --defined-only` |
 | R3 | extension 只能 include：`openvino/**` 公共头、`openvino::core::dev` / `openvino::runtime::dev` 的 dev_api（包括 `openvino/runtime/extension/*`）。**禁止** include 插件内部头 | `check_purity.py --ext-includes` |
 | R4 | GPU provider 只能基于 `NodeView` / `RuntimeView` 工作；只有 `capture_attrs(const ov::Node&)` 允许接触 `ov::Node`（只在编译期调用） | 代码审查 + 测试（cache 导入后不存在 `ov::Node`） |
 | R5 | `common/` 是 header-only，只依赖 `openvino/core/**` | 同 R3 |
 | R6 | 每个 op 必须同时具备：规格文档、type_prop 测试、属性 round-trip 测试、reference 测试、public op IR 测试（UT-PUB）；有 GPU provider 时还要有 provider 逻辑测试和 GPU 与 reference 的对比测试；与 upstream 同名时还要有路由隔离测试 | `check_op_completeness.py`（数据源为 `ops.yaml`） |
 | R7 | 不修改 OV 现有算子的语义，不修改 core 部分的 pass。需要时走 `ve<N>` 新版本、plugin 侧 pass 或 upstream PR | 代码审查 |
-| R8 | 传给插件的 kernel 源码必须**自包含**（构建期已内联所有私有头），只允许 `<cm/...>` 这类系统头；私有头使用 `rtext_` 前缀 | `embed_kernels.cmake` 在构建期断言 |
+| R8 | 传给插件的 kernel 源码必须**自包含**：带引号的 `#include` 使构建失败，只允许 `<cm/...>` 这类系统头。v5.3：私有头内联（含 `rtext_` 前缀约定）随第一个 CM kernel 一起加回（X16） | `embed_kernels.cmake` 在构建期断言 |
 | R9 | 🔴 **master 上的 extension 代码不写任何 OV 版本条件编译**（禁止 `#if OPENVINO_VERSION...`、`OV_EXT_SDK_AT_LEAST`）。对旧 release 的适配只允许在该 release 分支的 backport PR 中进行（§5.3） | grep |
 | R10 | extension 不得依赖被卸载时的析构顺序（已 pin），但 provider 和 pass 对象必须是**无全局可变状态**的（多个 Core 可以并存） | 代码审查 + UT-LIFE |
 
@@ -185,7 +220,7 @@
 | A4 | 注册 `OpExtension<RMS>` 和 RoPE reader（包含 B1 的读取侧补丁），使只用 GPU 的进程也能读取 `ie_internal_opset` | `src/extension_entry.cpp` |
 | A5 | GPU provider：geometry、JIT、参数、dispatch（约 1100 行，从 cldnn 写法改为 SPI 写法） | `src/gpu/providers/` |
 | A6 | CM kernel：BSA 5 个、DBM 3 个 | `src/gpu/kernels/cm/` |
-| A7 | CM 私有头：`rtext_sdpa_common.hpp`、`rtext_attention_layout.hpp`、`rtext_int8_kv_decode.hpp` | `src/gpu/kernels/cm/include/` |
+| A7 | CM 私有头：`rtext_sdpa_common.hpp`、`rtext_attention_layout.hpp`、`rtext_int8_kv_decode.hpp`（v5.3：随 FlashVSR PR 的首个 CM kernel 加入，构建支持一并加回，X16） | `src/gpu/ve1/kernels/cm/include/` |
 | A8 | 测试（GPU 单测按语义改写为 OV API 级测试） | `tests/` |
 | A9 | 算子规格文档 | `docs/ops/` |
 | — | mx 中的 primitive、`_inst.h`、op 转换、registry（约 550 行） | 不迁移，由 `external_op` 取代 |
@@ -330,7 +365,7 @@ flowchart TB
 1. `OV_DISABLE_AUTO_RUNTIME_EXTENSIONS=1` → 不扫描。
 2. `OV_RUNTIME_EXTENSIONS_DIR` 非空 → 扫描该目录；否则扫描 `<ov lib dir>/openvino_extensions/`（目录不存在时静默跳过）。
 3. 只加载平台动态库后缀的文件；按 `weakly_canonical` 去重，按文件名字典序加载。
-4. 任何一个库加载或握手失败 → 抛出 `ov::Exception`，信息包含路径与原因，**不会静默跳过**。
+4. v5.4：失败的处理取决于目录的来源。**用户设置了 `OV_RUNTIME_EXTENSIONS_DIR`** 时，用户明确要求加载，任何一个库加载、握手或权限检查失败 → 抛出 `ov::Exception`，信息包含路径与原因（fail-fast）。**默认目录** `<ov lib dir>/openvino_extensions/` 里的库加载、握手或权限检查失败 → 打印 warning（含路径与原因）并跳过该库，`Core` 构造照常完成：用户没有要求加载，不应因为一个损坏的库让所有 OV 应用无法使用。
 5. 在 `Core::Core()` 中，于 `register_compile_time_plugins()` 之后执行。
 
 ### 6.2 用户可见的行为（你的期望）
@@ -339,13 +374,13 @@ flowchart TB
 |---|---|---|
 | 没有安装 .so | `read_model` 报错（unsupported opset `ve1`，提示信息见 6.5） | 完全不受影响 |
 | 已安装 .so | 自动可用，不需要任何设置 | 只多一次 dlopen 和握手 |
-| .so 损坏或版本不匹配 | `Core` 构造时报错（fail-fast） | 同样报错（P1 的语义）；可以用 `OV_DISABLE_AUTO_RUNTIME_EXTENSIONS=1` 规避 |
+| .so 损坏或版本不匹配 | v5.4：默认目录：`Core` 构造打印 warning 并跳过该库，之后使用其 op 时按「没有安装 .so」报错；`OV_RUNTIME_EXTENSIONS_DIR` 指定的目录：`Core` 构造时报错（fail-fast） | 默认目录：只有 warning；`OV_RUNTIME_EXTENSIONS_DIR`：同样报错，可以用 `OV_DISABLE_AUTO_RUNTIME_EXTENSIONS=1` 规避 |
 
 ### 6.3 🔴 安全加固（P1 中没有，建议补充）
 
 自动 dlopen 意味着「目录可写的人就能在所有 OV 进程中执行代码」，因此建议：
 
-1. **默认目录**的权限检查（Linux/macOS）：如果目录或其中的库文件**对其他用户可写**（`S_IWOTH`），或者属主既不是 root 也不是当前用户，就拒绝加载并报错。Windows 上检查 ACL，具体方案在 P3 实测后确定。
+1. **默认目录**的权限检查（Linux/macOS）：如果目录或其中的库文件**对其他用户可写**（`S_IWOTH`），或者属主既不是 root 也不是当前用户，就拒绝加载。拒绝的表现与 6.1 第 4 条一致：环境变量目录报错，默认目录 warning 并跳过（v5.4 已实现，属主检查此前只有 warning）。Windows 上检查 ACL，具体方案在 P3 实测后确定。
 2. **环境变量目录**视为受信任的管理员配置，但仍然执行第 1 条检查。文档中明确写出这一风险。
 3. 只加载导出了 `ov_create_runtime_extensions` 的库；目录扫描时**不回退**到旧的 `create_extensions`，避免把任意旧扩展当作运行时扩展自动加载。显式 `add_extension` 仍然允许回退。
 4. 每次加载都在 `OPENVINO_LOG_LEVEL>=INFO` 下记录路径、名称、版本和工具链信息。
@@ -549,6 +584,7 @@ public:
 | 输入/输出布局（dense 不变式） | v5.1 已实现：① `program::apply_needed_padding` 遇到 `external_op` 时，像 `input_layout`/`mutable_data` 一样插入 reorder，不在其输出上加 padding；② `add_required_reorders` 对 `external_op` 的 padded 输入插入去 padding 的 reorder；③ `crop_in_place_optimization::match` 不对 `external_op` 的 user 做 in-place crop（静态和运行时共用）。注意：在 immad 设备上卷积走 oneDNN，不会请求 padding，①② 只在使用 OpenCL 卷积的设备上被触发 | v5 补充 / v5.1 |
 | 多 stage 标志 | v5.1：`ExternalImpl::update_rt_params` 先保存各 stage 待更新的标志，调用 `update_stages_flags` 后再 OR 回去，保证被跳过的 stage 不丢失 dispatch/参数更新；`get_stages_execution_order` 在 host 读取的输入不全时返回全部 stage，不调用 provider | v5.1 |
 | 序列化 | 保存 provider_id、binder 版本、content_hash、attrs、TensorDesc、stage 名称和每个 stage 的 KernelData；导入时通过 registry 找到 provider 并校验，失败时抛出明确异常（Core 会回退到重新编译，所以验收必须断言 `LOADED_FROM_CACHE`） | V4 |
+| model cache 与 pass（v5.3） | ① `ENABLE_RUNTIME_EXTENSION` 是 caching property，进入 Core 的 cache key，开启与否分别缓存；② 含 extension op 的模型由 provider hash 保护（`sources_hash` 覆盖 pass 源码）；③ 不改 blob 格式，pass 内容变化的校验靠 provider hash（X13，已知限制见 X13）；④ 没有开启属性的编译完全不受 extension 的加载、新增、删除、重建影响 | v5.3 |
 | 生命周期 | `CompiledModel` 持有 `m_ext_registry`（pin 之后不再需要特定成员顺序） | v5 |
 
 ### 8.4 provider 示例：ExtScaleAdd（单 stage OCL，M1）
@@ -626,7 +662,7 @@ src/extension/
 ├── CMakeLists.txt                  # 双模式：in-tree / 独立构建（find_package(OpenVINODeveloperPackage)）
 ├── ops.yaml                        # type、ve、base、min_ov、legacy_aliases、devices、status
 ├── cmake/
-│   ├── embed_kernels.cmake         # .cl/.cm → C++ 字符串；内联私有头；断言没有残留的 #include；生成 content_hash
+│   ├── embed_kernels.cmake         # .cl → C++ 字符串；带引号的 #include 使构建失败（私有头内联随首个 CM kernel 加回，X16）；生成 content_hash
 │   └── version_script.map          # 只导出 ov_create_runtime_extensions
 ├── docs/{architecture.md, add_new_op.md, release_maintenance.md, upstream_ledger.md, ops/*.md}
 ├── include/openvino/op/extension/ve1/{ext_scale_add,block_sparse_attention,draft_block_mask}.hpp   # v5.1：内部头文件，不 install、不可链接（外部用 create_op，§7.4）
@@ -680,8 +716,10 @@ src/extension/
 
 其他规则：
 
-- 生效的 pass extension 的哈希计入 cache 校验。
-- M1 提供演示 pass `FuseScaleAddPass`：在 `PRE_GPU_TRANSFORMATIONS` 阶段，把带 rt_info 标记的 `Mul+Add` 改写为 `ExtScaleAdd`。
+- v5.3：**按次开启**。extension 的 pass 只在 `compile_model` / `query_model` 的配置里设置了 `ov::internal::enable_runtime_extension`（`"ENABLE_RUNTIME_EXTENSION"`）时运行，开启后运行该 Core 中所有已注册的 pass。so 加载本身不改变任何模型的编译结果，所以 GenAI 可以用同一个 Core 编译需要和不需要 pass 的模型。extension 自己的 op 不需要这个属性（X8）。
+- v5.3：开启了属性但没有 extension 提供 pass 时，打印 warning 并按原样编译（X12）。
+- v5.3：cache 见 §8.3「model cache 与 pass」。不再有 plugin 级的 `GPU_RUNTIME_EXTENSIONS`（X10）。
+- M1 提供演示 pass `FuseScaleAddPass`：在 `PRE_GPU_TRANSFORMATIONS` 阶段，把 `Mul+Add` 改写为 `ExtScaleAdd`。v5.3 起不再需要 rt_info 标记（X11）。
 - v5.2：新增 `FuseScaleAddReluPass`（`ov_ext.FuseScaleAddRelu`，`POST_GPU_TRANSFORMATIONS`）：`Relu(ExtScaleAdd)` 且 `ExtScaleAdd` 只有一个消费者、`relu==false` 时，改写为 `ExtScaleAdd(relu=true)`，保留 `Relu` 的 friendly name。它运行在 core GPU transformation 之后，因此也会融合由 PRE 阶段 `FuseScaleAdd` 产生的 `ExtScaleAdd`。这是对「extension 提供 GPU transformation，且 PRE/POST 两个阶段都可用」的端到端证明。
 - v5.2：`external_op` 不接受 cldnn 层的 fused primitives，所以「把后续算子融合进 extension op」只能靠 extension 自己的 plugin pass 完成。
 - 如果 B3 的 A/B 结论是需要，就用这套机制实现 RMS 保持 FP32 的 GPU 专用 pass。
@@ -713,6 +751,7 @@ src/extension/
 | O10 | tools | benchmark_app 新增 `-dump_outputs <dir>`；打印 `LOADED_FROM_CACHE` | V4 |
 | O11 | core | （可选）unsupported opset 报错时追加通用提示（§6.5） | v5 |
 | O12 | inference | v5.1 **已完成**：dev API `ov::create_op`（`op_factory.hpp`）+ `CoreImpl::create_op` + 内部 AnyMap 属性读取器；`core.hpp` 增加一行 friend（§7.4） | P1 / v5.1 |
+| O13 | inference / intel_gpu | v5.3：`ov::internal::enable_runtime_extension`（`internal_properties.hpp`）；GPU 的 `OV_CONFIG_RELEASE_OPTION`、`get_caching_properties()` 条目；`TransformationsPipeline` 的 PRE/POST 调用按该属性和 registry 是否有 pass 决定；删除 `GPU_RUNTIME_EXTENSIONS`；不改 blob 格式（X13） | v5.3 |
 | B1–B4 | — | §3.2 | V4 |
 
 **不改动**：`ov::Model`（P1 的 `Model::init()` 改造由 pin 取代）、`CommonOptimizations`、cldnn 的 graph/runtime/kernel_selector 核心。
@@ -765,8 +804,9 @@ python3 src/extension/tools/flashvsr_io_compare.py --ref <dump>/dit/1/outputs --
 | L1 | type_prop、属性 round-trip、reference（与朴素实现对照）、RMS/RoPE 重复注册 | 否 | V4 |
 | L1.5 | provider 纯逻辑：stage 选择、dispatch、buffer 尺寸 | 否 | V4 |
 | UT-3 | GPU 端到端：ExtScaleAdd 的 FP32（显式精度）、FP16、动态 shape、`get_available_devices` 之后再 `add_extension`、query GPU 命中且 CPU fail-fast、`CompiledModelOutlivesCore` | 是 | P1 |
-| UT-4 | pass 隔离：GPU 上发生融合，CPU 不受影响；`register_pass_config` 禁用生效；禁用不存在的 pass 时打印 WARN | 是 | P1 + v5 |
-| UT-4b | v5.2：`FuseScaleAddRelu`（POST 阶段）。CPU 逻辑测试（`FuseScaleAddReluPass.*`）：能融合并保留名字、`ExtScaleAdd` 有多个消费者时不融合、已是 `relu=true` 时不重复融合。GPU 端到端（`ExtScaleAddGpu.PostPassFusesRelu`、`PreAndPostPassesChain`、`ReluNotFusedWhenScaleAddIsShared`、`FusedReluDynamicShape`、`FusedReluFp16`、`FusedReluModelCacheRoundTrip`）：runtime 图只有 1 个 `external_op`、没有 `Activation`，结果与 CPU 参考一致，cache 往返保留 `relu`。public op（`RuntimeExtensionPublicOp.ReluAttributeRoundTrip`、`MissingReluAttributeDefaultsToFalse`）：IR 往返，缺省值为 false | 部分需要 | v5.2 |
+| UT-4 | pass 隔离：GPU 上发生融合，CPU 不受影响（v5.3：只在设置了 `ENABLE_RUNTIME_EXTENSION` 的 compile 中发生，`ExtScaleAddGpu.PluginPassIsOptInPerCompilation`）；`register_pass_config` 相关的两项（禁用生效、禁用不存在的 pass 打印 WARN）因该接口未实现而**不适用** | 是 | P1 + v5 |
+| UT-4c | v5.3：属性开关。`ExtScaleAddGpu.PluginPassIsOptInPerCompilation`（同一个 Core、同一个纯 public 的 `Mul+Add` 模型：不设置属性走 public kernel，设置后融合为 `ExtScaleAdd`，两者结果都正确，CPU 不受影响）；`ModelCacheDependsOnEnableRuntimeExtension`（开启与否分别缓存，互不命中）；`ExtensionOpsDoNotNeedOptIn`（extension op 不需要属性，pass 不运行）；`EnableRuntimeExtensionWithoutExtensionIsNoOp`（没有加载 extension 时设置属性：按原样编译，结果正确；warning 由 `OPENVINO_WARN` 输出，只在启用了 OpenVINO 日志的构建里可见，不做断言）；`PairExtensionGpu.ModelCacheOfStandardModelIgnoresExtensionPassesWithoutOptIn`（注册了 pass 的 extension 不影响未开启属性的 cache）。CPU 逻辑测试：`FuseScaleAddPass.FusesMulAdd` | 是 | v5.3 |
+| UT-4b | v5.2：`FuseScaleAddRelu`（POST 阶段）。CPU 逻辑测试（`FuseScaleAddReluPass.*`）：能融合并保留名字、`ExtScaleAdd` 有多个消费者时不融合、已是 `relu=true` 时不重复融合。GPU 端到端（v5.3：这些用例的 compile 配置都设置 `ENABLE_RUNTIME_EXTENSION`；`ExtScaleAddGpu.PostPassFusesRelu`、`PreAndPostPassesChain`、`ReluNotFusedWhenScaleAddIsShared`、`FusedReluDynamicShape`、`FusedReluFp16`、`FusedReluModelCacheRoundTrip`）：runtime 图只有 1 个 `external_op`、没有 `Activation`，结果与 CPU 参考一致，cache 往返保留 `relu`。public op（`RuntimeExtensionPublicOp.ReluAttributeRoundTrip`、`MissingReluAttributeDefaultsToFalse`）：IR 往返，缺省值为 false | 部分需要 | v5.2 |
 | UT-5 | 符号卫生（只导出 1 个符号、NEEDED 白名单）；独立构建 | 否 | P1 |
 | L2/L3 | BSA/DBM 单 op 与 reference 对比；RemoteTensor 写回；只改值；越界 slot；mini-dit | 是 | V4 |
 | L4 / AC | §13 | 是 | V4 |
@@ -880,6 +920,7 @@ python3 src/extension/tools/flashvsr_io_compare.py --ref <dump>/dit/1/outputs --
 | 4 | 保留 `register_pass_config` |
 | 5 | `create_op` 放在 P11。**v5.1（2026-12-01）**：P11 提前完成，采用 dev API 方式（§7.4），不新增 `ov::Core` 公共方法 |
 | 6 | extension 相关的 skill 和 instruction **只放在 `src/extension/` 下**（`src/extension/.agents/skills/ov-runtime-extension-release/SKILL.md`、`src/extension/AGENTS.md`）。R1 的例外清单缩小为：`cmake/features.cmake`、`src/CMakeLists.txt` |
+| 7 | **v5.3**（2026-12-03）：extension 的 GPU pass 按次 compile 显式开启（`ov::internal::enable_runtime_extension`，布尔，默认 false），so 仍默认加载。属性名 `ENABLE_RUNTIME_EXTENSION`，放在 `ov::internal` 以便 CPU 复用；未找到可复用的现有属性。开启但没有 pass 时用 `OPENVINO_WARN` 打印 warning，不报错。不改 GPU blob 格式、不升 `runtime_requirements_version`（X13） |
 
 ### 原待确认项（已关闭）
 
