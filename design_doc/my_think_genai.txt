@@ -1,0 +1,37 @@
+
+extension_design_v5.md,  是我们针对openvino的extension的设计文档，基于这个文档，我们已经完成了2个pr。
+branch：xp/ov_extension_framework， 实现了extension的framework。
+branch：xp/ov_extension_flashvsr，基于这个framework，添加了flashvsr的实现。
+
+所以现在我们已经有了基于openvino+extenson的ov版本，并且enable了flashvsr。
+
+现在基于这个ov，branch：xp/ov_extension_flashvsr，我们开始做openvino.genai的extension。还是以flashvs为例子。
+
+genai_extension_design_v1.md，这个是arch给出的设计文档。基于我们真实的case，设计文档可能不合理，你需要深入分析一下，找到最优的方案。
+genai代码位置：/home/xiping/mygithub/ov_extension/openvino.genai,
+写genai extension时，需要新建一个branch
+
+参考代码还是来自pipleline.mx,
+/home/xiping/mygithub/modular_genai/openvino.pipeline.mx
+运行flashvsr的脚本为：
+~/mygithub/modular_genai/openvino.pipeline.mx$ ../mx_samples_flashvsr.sh 
+
+当前pipeline.mx, 我没有使用模块化的设计思想加上yaml描述模块。主要有几块内容：
+1：yaml+模块构建的基类，flashvsr需要的一些模块实现。
+2：对应的一个yaml sample。
+3：转模型，+ modeling。
+
+这些模块在openvino genai中如何对应？你需要基于设计文档，+ pipeline.mx代码，找到最合理的方案，期望给我一个v2的版本。
+
+设计目标：
+和ov extension类似，以后可以快速enable新的模型，对老的代码几乎没有任何影响。
+
+设计原则：
+1：尽量使用独立文件夹extension
+2：最老的genai代码不能有影响，
+3：如果必须要在genai的逻辑里面注入extension的操作，可以参考ov extension的实现。
+4：同样，extension，需要编译出一个独立的so，注意避免相互依赖。
+5：测试部分也是推荐在独立的extension目录中。
+6：python和cpp接口都要有。
+
+中间独立的部分，可以使用subagent。

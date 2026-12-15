@@ -51,4 +51,4 @@ cmake -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" -DCMAKE_INSTALL_COMPONENT=samples_bi
 echo "[install] done. Installed files of interest:"
 find "$INSTALL_DIR" \( -name 'benchmark_app' -o -name 'libopenvino_runtime_extension.so' \
     -o -name 'libopenvino.so.*' -o -name 'libopenvino_intel_gpu_plugin.so' -o -name 'plugins.xml' \) | sort
-ls -l "$BIN_DIR/benchmark_app" "$BIN_DIR/openvino_extensions/libopenvino_runtime_extension.so"
+ls -l "$INSTALL_DIR/samples_bin/benchmark_app" "$INSTALL_DIR/openvino_extensions/libopenvino_runtime_extension.so"
