@@ -63,7 +63,7 @@ cmake -S "$GENAI_SRC_DIR" -B "$BUILD_DIR" -G Ninja \
 TARGETS="openvino_genai openvino_genai_extension"
 [[ "$WITH_PYTHON" == "1" ]] && TARGETS="$TARGETS py_openvino_genai"
 if [[ "$WITH_TESTS" == "1" ]]; then
-    TARGETS="$TARGETS ov_genai_host_ext_tests ov_genai_host_ext_conflict_tests ov_genai_ext_tests ov_genai_flashvsr_runtime_tests"
+    TARGETS="$TARGETS ov_genai_host_ext_tests ov_genai_host_ext_conflict_tests ov_genai_ext_tests ov_genai_flashvsr_runtime_tests ov_genai_capability_tests"
     if grep -q "^GENAI_EXT_WITH_CONVERTER:BOOL=ON" "$BUILD_DIR/CMakeCache.txt"; then
         TARGETS="$TARGETS ov_genai_torch_pickle_loader_tests"
     fi
