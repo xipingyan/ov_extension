@@ -1,0 +1,11 @@
+第一轮人工review
+
+1：src/extension/samples/python/generic_pipeline.py
+你分析一下当前的实现，期望samples应该更通用一些，
+可以支持：图片，视频，音频，prompts的文件，prompts 的string，作为输入
+输出部分，也支持：图片，视频，音频，文字
+
+sample，当前我只看到了python的版本，和genai的代码风格应该保持一致，再实现一个对应的cpp的版本，一些utils函数，可以参考genai的samle中的实现。
+
+
+2：

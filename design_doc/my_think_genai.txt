@@ -35,3 +35,62 @@ genai代码位置：/home/xiping/mygithub/ov_extension/openvino.genai,
 6：python和cpp接口都要有。
 
 中间独立的部分，可以使用subagent。
+
+
+Round2: 更新设计文档。
+=============================================================
+extension_design_v5.md,  是我们针对openvino的extension的设计文档，基于这个文档，我们已经完成了2个pr。
+branch：xp/ov_extension_framework， 实现了extension的framework。
+branch：xp/ov_extension_flashvsr，基于这个framework，添加了flashvsr的实现。
+
+所以现在我们已经有了基于openvino+extenson的ov版本，并且enable了flashvsr。
+现在基于这个ov，branch：xp/ov_extension_flashvsr，我们开始做openvino.genai的extension。还是以flashvs为例子。
+参考代码还是来自pipleline.mx,
+/home/xiping/mygithub/modular_genai/openvino.pipeline.mx
+运行flashvsr的脚本为：
+~/mygithub/modular_genai/openvino.pipeline.mx$ ../mx_samples_flashvsr.sh 
+
+当前pipeline.mx, 我没有使用模块化的设计思想加上yaml描述模块。主要有几块内容：
+1：yaml+模块构建的基类，flashvsr需要的一些模块实现。
+2：对应的一个yaml sample。
+3：转模型，+ modeling。
+
+
+arch更新了他原来的设计文档，wanglei_extension_concept_v5.1.md, 你需要再分析一下，然后升级genai_extension_design_v2.md，期望给我一个genai_extension_design_v3.md
+
+arch提出了
+namespace ov::genai {
+OPENVINO_GENAI_EXPORTS void add_extension(const std::filesystem::path& library_path);
+OPENVINO_GENAI_EXPORTS void add_extension(const std::shared_ptr<ov::Extension>& extension);
+OPENVINO_GENAI_EXPORTS void add_extension(const std::vector<std::shared_ptr<ov::Extension>>& extensions);
+}
+
+namespace ov::genai {
+class OPENVINO_GENAI_EXPORTS GenericPipeline {
+public:
+    GenericPipeline(const std::string& task_type, const std::filesystem::path& models_path,
+                    const std::string& device, const ov::AnyMap& properties = {});
+    GenericPipeline(const std::filesystem::path& models_path,  // 由 pipeline.yaml 的 task 字段推断
+                    const std::string& device, const ov::AnyMap& properties = {});
+    std::string task_type() const;
+    ov::AnyMap generate(const ov::AnyMap& inputs);
+};
+}
+
+等一系列新的api。你可以深入分析一下。
+
+我的理念为：
+条条大路通罗马，对于genai extension可以有各种实现方式，你需要基于arch的建议，给出最合理的落地方案，同时还要考虑genai老的代码的设计风格。
+
+设计目标：
+和ov extension类似，以后可以快速enable新的模型，对老的代码几乎没有任何影响。
+
+设计原则：
+1：尽量使用独立文件夹extension
+2：最老的genai代码不能有影响，
+3：如果必须要在genai的逻辑里面注入extension的操作，可以参考ov extension的实现。
+4：同样，extension，需要编译出一个独立的so，注意避免相互依赖。
+5：测试部分也是推荐在独立的extension目录中。
+6：python和cpp接口都要有。
+
+中间独立的部分，可以使用subagent。

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run FlashVSR through OpenVINO GenAI's GenericPipeline: OpenVINO runtime extension + GenAI extension + GenAI host.
-# Needs: 1_build_openvino.sh (OpenVINO install package) and build_genai.sh (GenAI + extension), ffmpeg/ffprobe (input
-# decode only), numpy, opencv-python (output is written as MJPG/AVI).
+# Needs: 1_build_openvino.sh (OpenVINO install package) and build_genai.sh (GenAI + extension), numpy, opencv-python
+# (input is decoded and output is written as MJPG/AVI with OpenCV).
 #
 # Env overrides:
 #   FLASHVSR_IR_DIR  directory with dit/lq_proj_in/tc_decoder xml+bin, config.json, tcdecoder_layers.json, rope_freqs.f32.safetensors
@@ -10,10 +10,10 @@
 #   DEVICE           GPU | CPU                  (default: GPU)
 #   MAX_FRAMES       frames read from the input (default: 121, 0 = all)
 #   SEED             seed                       (default: 0)
-#   PIPELINE_CONFIG  yaml variant in models_path, e.g. pipeline_1080p.yaml (default: pipeline_dynamic.yaml)
+#   PIPELINE_CONFIG  yaml variant in models_path, e.g. pipeline_1080p.yaml (default: pipeline.yaml)
 #   NO_STREAM        1: return the whole video instead of streaming chunks (default: 0)
 #   OUT_W / OUT_H    output resolution in pixels, multiples of 128 (e.g. 1280x768 = 720p, 1920x1152 = 1080p);
-#                    pipeline_*dynamic*.yaml only (default: 1280x768 = 720p; 0 = the yaml's default, 1920x1152)
+#                    only yamls that declare out_w/out_h, e.g. pipeline.yaml (default: 1280x768 = 720p; 0 = the yaml's default, 1920x1152)
 #   ITERATIONS       number of generate() calls, each timed; output is saved from the first (default: 1)
 #   OV_INSTALL_DIR / BUILD_DIR / PYTHON_EXE      as in build_genai.sh
 set -euo pipefail
@@ -44,7 +44,7 @@ OUTPUT_VIDEO="${OUTPUT_VIDEO:-$ROOT/output/flashvsr_monkey.avi}"
 DEVICE="${DEVICE:-GPU}"
 MAX_FRAMES="${MAX_FRAMES:-121}"
 SEED="${SEED:-0}"
-PIPELINE_CONFIG="${PIPELINE_CONFIG:-pipeline_dynamic.yaml}"
+PIPELINE_CONFIG="${PIPELINE_CONFIG:-pipeline.yaml}"
 NO_STREAM="${NO_STREAM:-0}"
 OUT_W="${OUT_W:-1280}"
 OUT_H="${OUT_H:-768}"
@@ -54,12 +54,14 @@ GENAI_SRC="$ROOT/openvino.genai"
 SAMPLE="$GENAI_SRC/src/extension/samples/python/generic_pipeline.py"
 TEMPLATES="$GENAI_SRC/src/extension/src/families/flashvsr/pipeline_templates"
 
-# models_path = IR directory + pipeline*.yaml; if the IR dir has no $PIPELINE_CONFIG, assemble one under output/.
+# models_path = IR directory + pipeline*.yaml; if the IR dir has no $PIPELINE_CONFIG, assemble one under output/
+# (stale pipeline*.yaml from an earlier run are removed first).
 MODELS_PATH="$FLASHVSR_IR_DIR"
 if [[ ! -f "$MODELS_PATH/$PIPELINE_CONFIG" ]]; then
     MODELS_PATH="$ROOT/output/model_flashvsr"
     mkdir -p "$MODELS_PATH"
     for f in "$FLASHVSR_IR_DIR"/*; do ln -sfn "$f" "$MODELS_PATH/"; done
+    rm -f "$MODELS_PATH"/pipeline*.yaml
     cp "$TEMPLATES"/pipeline*.yaml "$MODELS_PATH/"
 fi
 
@@ -68,7 +70,7 @@ ARGS=(--models-path "$MODELS_PATH" --input "$INPUT_VIDEO" --output "$OUTPUT_VIDE
       --ov-extension "$OV_EXT" --genai-extension "$GENAI_EXT"
       --device "$DEVICE" --seed "$SEED" --max-frames "$MAX_FRAMES" --iterations "$ITERATIONS")
 ARGS+=(--config "$PIPELINE_CONFIG")
-[[ "$PIPELINE_CONFIG" == *dynamic* ]] && ARGS+=(--out-width "$OUT_W" --out-height "$OUT_H")
+grep -q 'out_w' "$MODELS_PATH/$PIPELINE_CONFIG" && ARGS+=(--out-width "$OUT_W" --out-height "$OUT_H")
 [[ "$NO_STREAM" == "1" ]] && ARGS+=(--no-stream)
 
 # ---- 4. run FlashVSR ----
